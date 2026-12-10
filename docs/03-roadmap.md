@@ -96,3 +96,20 @@ AWS Bedrock 讀引擎 JSON 輸出、生成風險提示報告。以「LLM 工作�
 | 前端與引擎邏輯漂移 | 前端禁止內嵌計算（ADR-6），唯一事實來源在後端 |
 | 範圍膨脹（PDF/Gemini/i18n） | 本檔 M0–M4 之外一律開 issue 不實作；M5/M6 只開 issue |
 | 雙 repo 互相阻塞 | M2a 與 Repo 1 M1 無依賴，先行 |
+
+### M2b — AWS ECS Fargate（✅ 2026-12-10 完成，取代 GCP M2 路線）
+
+&gt; GCP M2 原文保留於下方，標示為 ADR-8 pivot 之前的歷史路線，不再維護。
+
+- **infra/aws/**：七個 HCL 檔（versions/provider/variables/data/alb/ecs/outputs），
+  平台資源全部經 data source 以 name/tag 查詢，與 cloud-lab 零 terraform 耦合
+- **映像**：`cloudlab-dev-app:m2b`（固定 tag，linux/amd64）；task def family
+  `pf-dev-calculator` revision 1，256/512 X86_64，無 task role
+- **入口**：listener rule priority 100 `/*` → TG `pf-dev-calculator`
+  （ip:8080，/healthz，deregistration_delay 30s）→ service `pf-dev-calculator`
+  （私有子網，assign_public_ip=false，deployment circuit breaker）
+- **驗收重現**：`terraform -chdir=infra/aws output -raw app_url` →
+  `curl &lt;url&gt;/healthz` 期望 200；`aws ecs describe-services --cluster cloudlab-dev
+  --services pf-dev-calculator` 期望 running 1/1
+- 權限：deployer 27 statements（含 PassRole Condition ecs-tasks）；
+  詳見 docs/decision-journal.md M2b 批次
