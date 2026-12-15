@@ -158,7 +158,8 @@ jobs:
         run: |
           set -euo pipefail
           jq -e '
-            .resource_changes as $rc
+            .resource_changes
+            | map(select(.change.actions != ["no-op"])) as $rc
             | (($rc | length) == 0) or
               (
                 (($rc | length) > 0) and
@@ -187,7 +188,7 @@ jobs:
                 )
               )
           ' /tmp/pf-m3-tfplan.json
-          CHANGES=$(jq '.resource_changes | length' /tmp/pf-m3-tfplan.json)
+          CHANGES=$(jq '[.resource_changes[] | select(.change.actions != ["no-op"])] | length' /tmp/pf-m3-tfplan.json)
           echo "changes=$CHANGES" >> "$GITHUB_OUTPUT"
           echo "Approved plan resource count: $CHANGES"
 
