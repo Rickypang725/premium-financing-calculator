@@ -9,6 +9,8 @@ COPY src ./src
 RUN pip install --no-cache-dir ".[api]"
 
 FROM python:3.12-slim AS runtime
+# OS 安全升級必須喺 runtime stage 做——呢個先係出街俾 Trivy 掃嘅 image
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # Non-root user (ADR: security baseline)
 RUN groupadd --system app && useradd --system --gid app app

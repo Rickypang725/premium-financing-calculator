@@ -3,16 +3,16 @@
 resource "aws_ecs_task_definition" "app" {
   family                   = "pf-dev-calculator"
   requires_compatibilities = ["FARGATE"]
-  network_mode             = "awsvpc"   # Fargate 必要；每個 task 有自己的 ENI/私有 IP
-  cpu                      = "256"      # 0.25 vCPU：FastAPI 計算工具的 dev 最小合理配置
-  memory                   = "512"      # Fargate 的 cpu/memory 必須是支援的組合，不可任意填
+  network_mode             = "awsvpc" # Fargate 必要；每個 task 有自己的 ENI/私有 IP
+  cpu                      = "256"    # 0.25 vCPU：FastAPI 計算工具的 dev 最小合理配置
+  memory                   = "512"    # Fargate 的 cpu/memory 必須是支援的組合，不可任意填
   execution_role_arn       = data.aws_iam_role.execution.arn
 
   # 刻意省略 task_role_arn：應用只算數，不呼叫 S3/DynamoDB/SSM 等 AWS API。
   # execution role 是 Fargate agent 拉映像/寫日誌用；task role 才會變成容器內憑證。
   runtime_platform {
     operating_system_family = "LINUX"
-    cpu_architecture        = "X86_64"   # 對齊 M2b.3 的 docker build --platform linux/amd64
+    cpu_architecture        = "X86_64" # 對齊 M2b.3 的 docker build --platform linux/amd64
   }
 
   container_definitions = jsonencode([
@@ -25,7 +25,7 @@ resource "aws_ecs_task_definition" "app" {
         {
           name          = "http"
           containerPort = 8080
-          hostPort      = 8080       # awsvpc 下必須與 containerPort 相同
+          hostPort      = 8080 # awsvpc 下必須與 containerPort 相同
           protocol      = "tcp"
           appProtocol   = "http"
         }
@@ -69,12 +69,12 @@ resource "aws_ecs_service" "app" {
   network_configuration {
     subnets          = [data.aws_subnet.private.id]
     security_groups  = [data.aws_security_group.fargate.id]
-    assign_public_ip = false   # private subnet + endpoints，無 NAT，也不應有公網 IP
+    assign_public_ip = false # private subnet + endpoints，無 NAT，也不應有公網 IP
   }
 
   load_balancer {
     target_group_arn = aws_lb_target_group.app.arn
-    container_name   = "pfpro"  # 必須與 container_definitions 的 name 完全相同
+    container_name   = "pfpro" # 必須與 container_definitions 的 name 完全相同
     container_port   = 8080
   }
 

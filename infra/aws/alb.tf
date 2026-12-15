@@ -6,7 +6,7 @@ resource "aws_lb_target_group" "app" {
   protocol    = "HTTP"
   target_type = "ip"
   vpc_id      = data.aws_vpc.platform.id
-  
+
   # dev 環境縮短 drain window：destroy/redeploy 唔使死等 5 分鐘。
   # 30s 遠大於本 API 任何 in-flight request 嘅 p99——graceful drain 語義保留。
   # prod 預設 300 係 deliberate safety default（保長請求），唔係坑位；日後上 prod 要重新評估。

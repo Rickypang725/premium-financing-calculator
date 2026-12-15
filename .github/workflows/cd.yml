@@ -1,0 +1,240 @@
+name: cd
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Reuse/rollback to an existing ECR tag; blank = sha-<12> of selected commit"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pf-dev-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, push and deploy to dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::cd.yml only deploys refs/heads/main; got $GITHUB_REF"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify selected commit before deployment
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[api,dev]"
+          pytest -q
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PF_DEV_DEPLOY_ROLE_ARN }}
+          role-session-name: pf-dev-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ap-east-1
+          role-duration-seconds: 3600
+
+      - name: Verify identity and platform preconditions
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity --query 'Arn' --output text
+          aws ecr describe-repositories --repository-names cloudlab-dev-app \
+            --query 'repositories[0].repositoryUri' --output text
+          aws ecs describe-clusters --clusters cloudlab-dev \
+            --query 'clusters[0].status' --output text | grep -qx ACTIVE
+
+      - name: Resolve immutable image tag and check existence safely
+        id: meta
+        env:
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          ECR_URL=$(aws ecr describe-repositories --repository-names cloudlab-dev-app \
+            --query 'repositories[0].repositoryUri' --output text)
+          IMAGE_TAG="$INPUT_IMAGE_TAG"
+          if [ -z "$IMAGE_TAG" ]; then IMAGE_TAG="sha-${GITHUB_SHA::12}"; fi
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Unsafe image tag: $IMAGE_TAG"
+            exit 1
+          fi
+          echo "ecr_url=$ECR_URL" >> "$GITHUB_OUTPUT"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+          set +e
+          DESCRIBE_ERROR=$(aws ecr describe-images --repository-name cloudlab-dev-app \
+            --image-ids imageTag="$IMAGE_TAG" 2>&1)
+          DESCRIBE_RC=$?
+          set -e
+          if [ "$DESCRIBE_RC" -eq 0 ]; then
+            echo "image_exists=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$DESCRIBE_ERROR" | grep -q 'ImageNotFoundException'; then
+            echo "image_exists=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$DESCRIBE_ERROR"
+            echo "::error::ECR describe failed for a reason other than missing image"
+            exit "$DESCRIBE_RC"
+          fi
+
+      - name: Build image if this exact tag does not exist
+        if: steps.meta.outputs.image_exists == 'false'
+        run: |
+          docker build --platform linux/amd64 \
+            -t "${{ steps.meta.outputs.ecr_url }}:${{ steps.meta.outputs.image_tag }}" .
+
+      - name: Verify container runs as non-root
+        if: steps.meta.outputs.image_exists == 'false'
+        run: |
+          USER_NAME=$(docker inspect --format='{{.Config.User}}' \
+            "${{ steps.meta.outputs.ecr_url }}:${{ steps.meta.outputs.image_tag }}")
+          echo "container user: $USER_NAME"
+          test -n "$USER_NAME" && [ "$USER_NAME" != "root" ]
+
+      - name: Scan newly built image
+        if: steps.meta.outputs.image_exists == 'false'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.meta.outputs.ecr_url }}:${{ steps.meta.outputs.image_tag }}
+          format: table
+          severity: HIGH,CRITICAL
+          vuln-type: os,library
+          ignore-unfixed: "true"
+          exit-code: "1"
+          timeout: 10m0s
+          version: v0.77.0
+
+      - name: Push only a newly created immutable tag
+        if: steps.meta.outputs.image_exists == 'false'
+        run: |
+          aws ecr get-login-password --region ap-east-1 \
+            | docker login --username AWS --password-stdin "${{ steps.meta.outputs.ecr_url }}"
+          docker push "${{ steps.meta.outputs.ecr_url }}:${{ steps.meta.outputs.image_tag }}"
+
+      - name: Verify the deployable image exists
+        run: |
+          aws ecr describe-images --repository-name cloudlab-dev-app \
+            --image-ids imageTag="${{ steps.meta.outputs.image_tag }}" \
+            --query 'imageDetails[0].{Tags:imageTags,Digest:imageDigest,Pushed:imagePushedAt}' \
+            --output json
+
+      - name: Initialize shared remote state
+        run: terraform -chdir=infra/aws init -input=false
+
+      - name: Plan deployment
+        env:
+          TF_VAR_image_tag: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          terraform -chdir=infra/aws plan -input=false -lock-timeout=5m -out=tfplan
+          terraform -chdir=infra/aws show -json tfplan > /tmp/pf-m3-tfplan.json
+
+      - name: Gate plan to cold start, warm deploy, or true no-op
+        id: plan
+        run: |
+          set -euo pipefail
+          jq -e '
+            .resource_changes as $rc
+            | (($rc | length) == 0) or
+              (
+                (($rc | length) > 0) and
+                all($rc[];
+                  .address as $a
+                  | ["aws_lb_target_group.app", "aws_lb_listener_rule.app",
+                     "aws_ecs_task_definition.app", "aws_ecs_service.app"]
+                  | index($a) != null
+                ) and
+                (
+                  (($rc | length) == 4 and all($rc[]; .change.actions == ["create"]))
+                  or
+                  (
+                    ($rc | length) == 2 and
+                    ($rc | map(.address) | sort ==
+                      ["aws_ecs_service.app", "aws_ecs_task_definition.app"]) and
+                    any($rc[];
+                      .address == "aws_ecs_task_definition.app" and
+                      (.change.actions | index("create") != null)
+                    ) and
+                    any($rc[];
+                      .address == "aws_ecs_service.app" and
+                      .change.actions == ["update"]
+                    )
+                  )
+                )
+              )
+          ' /tmp/pf-m3-tfplan.json
+          CHANGES=$(jq '.resource_changes | length' /tmp/pf-m3-tfplan.json)
+          echo "changes=$CHANGES" >> "$GITHUB_OUTPUT"
+          echo "Approved plan resource count: $CHANGES"
+
+      - name: Apply the reviewed plan
+        if: steps.plan.outputs.changes != '0'
+        run: terraform -chdir=infra/aws apply -input=false tfplan
+
+      - name: Wait for ECS steady state
+        run: aws ecs wait services-stable --cluster cloudlab-dev --services pf-dev-calculator
+
+      - name: Verify service points at the planned task definition
+        run: |
+          set -euo pipefail
+          TD_ARN=$(terraform -chdir=infra/aws output -raw task_definition_arn)
+          aws ecs describe-services --cluster cloudlab-dev --services pf-dev-calculator \
+            > /tmp/pf-m3-service.json
+          jq -e '.services[0]
+            | .status == "ACTIVE" and .desiredCount == 1 and .runningCount == 1' \
+            /tmp/pf-m3-service.json
+          SERVICE_TD=$(jq -r '.services[0].deployments[0].taskDefinition' /tmp/pf-m3-service.json)
+          test "$SERVICE_TD" = "$TD_ARN"
+          jq '.services[0]
+            | {status,desiredCount,runningCount,taskDefinition:.deployments[0].taskDefinition}' \
+            /tmp/pf-m3-service.json
+
+      - name: Verify target group health from AWS, not from the public Internet
+        run: |
+          set -euo pipefail
+          TG_ARN=$(terraform -chdir=infra/aws output -raw target_group_arn)
+          aws elbv2 describe-target-health --target-group-arn "$TG_ARN" \
+            > /tmp/pf-m3-target-health.json
+          jq -e '(.TargetHealthDescriptions | length) == 1 and
+            all(.TargetHealthDescriptions[]; .TargetHealth.State == "healthy")' \
+            /tmp/pf-m3-target-health.json
+          jq '.TargetHealthDescriptions[]
+            | {target:.Target,state:.TargetHealth.State}' /tmp/pf-m3-target-health.json
+
+      - name: Publish evidence to the job summary
+        run: |
+          APP_URL=$(terraform -chdir=infra/aws output -raw app_url)
+          {
+            echo "### M3 deployment evidence"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- Image: ${{ steps.meta.outputs.ecr_url }}:${{ steps.meta.outputs.image_tag }}"
+            echo "- Task definition: $(terraform -chdir=infra/aws output -raw task_definition_arn)"
+            echo "- ECS: ACTIVE, desired=1, running=1"
+            echo "- Target health: healthy"
+            echo "- Client URL for Ricky's local /32 check: ${APP_URL}/healthz"
+            echo "- GitHub runner deliberately did not curl the admin-/32 ALB"
+          } >> "$GITHUB_STEP_SUMMARY"
