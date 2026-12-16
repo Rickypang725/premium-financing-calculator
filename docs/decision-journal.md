@@ -167,3 +167,122 @@
 - **起因**：「點解每個 M-Task 完成都刪分支，面試官點直觀睇到每個 branch 嘅完成模樣」嘅質疑
 - **rationale**：PR 頁面永久保存 branch 嘅完整 diff／commits／對話記錄，merge 後刪分支零損失；main 歷史保持線性清晰。cloud-lab PR #1（merge commit `ea58066`）係先例。**流程文件要跟住決策走**——呢條修訂本身都係 journal 材料
 - **cost**：開 PR 一分鐘
+
+# M3 milestone journal（2026-12-15）— GitHub Actions OIDC CI/CD
+
+> 本批次十四條：PR#3→#6 IAM saga、interceptions #5/#6、Kimi Code 手操、
+> 報告紀律、三劇本全實戰證據鏈。
+
+## Part 1 — 正式條目
+
+### M3-J1 - PR#3→#4：自己改 IAM 被對抗式審查攔截
+
+- **Choice**：將混合 statement 拆開——`ecs:DeregisterTaskDefinition` 獨立成 `Resource:"*"` 一條，`ecs:TagResource/UntagResource` 另一條用 ARN prefix。
+- **Options**：① 保留自己嘅 `Resource:"*"` 混合 statement（方便但 Tag/Untag 被 collateral 放寬）② 全部收返窄（Deregister 會 AccessDenied——AWS 官方唔支援 resource-level）③ 按危險程度分類拆開（揀咗佢）。
+- **Rationale**：`DeregisterTaskDefinition` 唔支援 ARN 係 AWS containers-roadmap#929 嘅已知限制，錯誤簽名「on resource: *」證實；但 Tag/Untag **支援** ARN。放寫動作要按危險等級逐個評估，唔可以因為一個動作要 `*` 就拖埋隔離。
+- **Cost**：一個 merged 過寬 PR＋外部審查攔截＋PR #4 修復 commit；事後要喺 permission set＋M3.2 HCL 兩處同步同款 split。
+- **★**：「AWS 官方限制可以迫使 Resource:*，但每個 * 都要講得出理由」——least privilege 唔係口號，係逐個 action 嘅分類工作。
+
+### M3-J2 - Tripwire 修正：4 → 14
+
+- **Choice**：state 計數 tripwire 由「`wc -l` 預期 4」改為「預期 14」，count 用 `grep -cv '^data\.'` 另設 managed 計數。
+- **Options**：① 硬編 14（data source 加減就 cry wolf）② 只數 managed（`grep -cv '^data\.'`，揀咗佢）③ 取消 tripwire（最差——plan 異常會靜默通過）。
+- **Rationale**：`terraform state list` 連 data sources 一齊列；M3.3 遷 backend 後 data source 入咗 state，舊 tripwire 即刻失效。tripwire 嘅 expected value 要對應查詢語義，唔係對應某次輸出。
+- **Cost**：一次誤報＋一次文件更新。
+- **★**：「Tripwire 寫錯預期值＝靜默失效嘅檢查」——寫 gate 嗰陣要問：呢個數跟咩語義行？
+
+### M3-J3 - M3.2 HCL amendment：12 Sids
+
+- **Choice**：GitHub deploy role 嘅 inline policy 用 12 個 Sid（唔係初版 11），將 permission set 嘅 Deregister split 同款帶入。
+- **Options**：① 照抄 11 Sid 版本（Tag/Untag 會被 Deregister 拖去 `*`）② 分兩條 statement（揀咗佢）。
+- **Rationale**：同一個錯唔准喺第二個 repo 再犯——「flagged ≠ landed」嘅延伸：喺 A 處學到嘅分類規則，喺 B 處要主動同步，唔等佢爆。
+- **Cost**：gate 審查時多咗一輪 grep 對照。
+- **★**：「一個 bug class 嘅修復要 grep 晒所有 sibling 位置」——知識嘅價值喺複用，唔係喺事後補救。
+
+### M3-J4 - Commit type 紀律
+
+- **Choice**：之後全部 Conventional Commits（`feat/fix/docs/style/iam:`），type 同內容必須一致。
+- **Options**：① 隨意 message（閱讀者要開 diff 先知改咗乜）② 嚴格 type（揀咗佢）。
+- **Rationale**：面試官真係會逐行睇 `git log`——「docs:」入面藏 functional change 會顯得紀律散亂；milestone 之間嘅小步 commit 係「工作方法」嘅可視證據。
+- **Cost**：每次 commit 諗多五秒。
+- **★**：「Commit history 係 portfolio 嘅一頁——message 寫畀六個月後嘅陌生人睇。」
+
+### M3-J5 - 技術債顯式登記：tfsec→trivy config、ruff
+
+- **Choice**：暫時保留 tfsec（pinned v1.28.14，已 EOL）＋唔加 ruff，登記為 post-M3 技術債。
+- **Options**：① M3 中途遷移（scope creep，阻斷主線）② 顯式登記遲啲做（揀咗佢）。
+- **Rationale**：外部 feedback 建議 tfsec→`trivy config`（tfsec 官方都咁指引）同 ruff——判斷有效，但時機唔啱；「正確嘅建議都可以係錯誤嘅時機」。登記落 journal 就唔會靠腦記。
+- **Cost**：遲啲要一個獨立 PR 做遷移。
+- **★**：「技術債要白紙黑字登記，唔係腦記——腦記嘅債等於冇記。」
+
+### M3-J6 - Non-root gate 雙 workflow
+
+- **Choice**：ci.yml 同 cd.yml 各加「Verify container runs as non-root」step；CD 版帶 `if: steps.meta.outputs.image_exists == 'false'`＋inspect ECR tag image；刪除引用 `pfpro:ci` 嘅舊版。
+- **Options**：① 淨係 ci 加（cd 漏咗——rollback 路徑冇保障）② 雙 workflow 同步加，CD 版跟正確 image ref（揀咗佢）。
+- **Rationale**：ci 用本地 tag `pfpro:ci`；cd 用 `${ecr_url}:${image_tag}`。舊版喺 cd 引用 ci tag，rollback（image_exists=true）嗰陣 build step 被 skip，個 inspect 會引用唔存在嘅本地 image——**喺錯誤路徑先爆炸嘅 bug**。
+- **Cost**：一次 grep 審查捉出重複＋錯 ref（count=1  gate）。
+- **★**：「每條 if: 都要問：skip 嗰條路徑行唔行得通？」
+
+### M3-J7 - Dockerfile runtime-stage apt upgrade（9 HIGH→0）
+
+- **Choice**：`apt-get update && apt-get upgrade -y` 放喺 **runtime stage**（出街嗰層），唔係 builder。
+- **Options**：① `--pull` 都得（base image 未 rebuild，9 個 HIGH 照舊）② 放 builder stage（掃唔到——Trivy 只掃 runtime 層）③ 放 runtime stage（揀咗佢）。
+- **Rationale**：multi-stage build 嘅安全邊界＝「邊層出街掃邊層」；base image 嘅 OS 補丁要喺自己嘅 Dockerfile 落地。
+- **Cost**：image 大少少＋build 耐幾十秒。
+- **★**：「Multi-stage 嘅安全修復要落喺出街嗰層——掃唔到嘅層等於冇修。」
+
+### M3-J8 - 第三方工具落地必 validate
+
+- **Choice**：任何 code 經 clipboard／第三方工具／轉換器落地後，必須行驗證（YAML parse＋grep gate）先當佢存在。
+- **Options**：① 信個過程（三輪 YAML 損毀嘅教訓：`-name:`、`run:|`、ScannerError line 7/83）② 信驗證唔信過程（揀咗佢）。
+- **Rationale**：paste 通道本身會食 indentation——內容喺傳送中途變質，源頭正確唔保證落盤正確。
+- **Cost**：每次多兩條驗證命令。
+- **★**：「唔信通道，信驗證」——之後延伸到 Kimi Code 手操（改變媒介）同 agent 報告（親自 gate）。
+
+### M3-J9 - Kimi Code KICKOFF 三鐵律
+
+- **Choice**：YAML 修復交俾本機 Kimi Code 直讀寫磁碟；KICKOFF 寫明範圍鎖死（淨係兩個檔）、唔准順手改善、停止條件（搵唔到權威來源就停）、agent 報告≠證據。
+- **Options**：① 再喺壞通道上重試第四次（workaround 循環）② 自己手打（慢、無複用價值）③ 本機 agent＋驗收契約（揀咗佢）。
+- **Rationale**：故障源係通道唔係內容——改變媒介先係根因修復；而 agent 最大風險唔係寫錯係 scope creep。amendment 用語意描述＋客觀 grep 斷言做契約，clipboard 再衰都唔影響契約。
+- **Cost**：一次 KICKOFF 起草；agent 第一輪報告與磁碟現實不符（ScannerError），要返工 closure。
+- **★**：「修復通道故障，最優解係消除通道；審查 AI 產出，問嘅唔係『驗咗未』係『驗證對象同交付對象係咪同一份』。」
+
+### M3-J10 - GitHub environment wiring 次序
+
+- **Choice**：建 environment 後，先 `PUT` 開通 `deployment_branch_policy.custom_branch_policies=true`，先 `POST` 掛 branch policy（main）；之後全部用 CLI＋jq 讀回驗證。
+- **Options**：① Web UI 撳（冇審計軌跡）② 直接 POST policy（404——容器未開通）③ 先開容器再掛＋讀回（揀咗佢）。
+- **Rationale**：404 嘅語義係「功能容器未開通」唔係「URL 錯」——同 terraform `Reference to undeclared output` 同類：attached 之前要先 create 容器。CLI 每步配 jq 斷言＝可 paste 證據；UI 用嚟學習同讀 evidence summary。
+- **Cost**：一次 404＋一輪 API 文件查證。
+- **★**：「每層 wiring 都要讀回驗證；POST 冇报错同資源存在係兩回事。」
+
+### M3-J11 - Interception #5：DescribeVpcAttribute
+
+- **Choice**：M3Read 加 `ec2:DescribeVpcAttribute`（PR #6，一行）。
+- **Options**：① 加 `ec2:Describe*` 全家（過度——read-wide 都唔係無限）② 按 data.tf 十個 data source 逐個映射，缺乜補乜（揀咗佢）。
+- **Rationale**：`aws_vpc` data source 喺 plan refresh 會讀 `enableDnsHostnames`→觸發 `DescribeVpcAttribute`（`Get*Attribute` 家族，唔喺 `Describe*` 入面）；SSO deployer read-wide 所以舊路徑從未撞過，收窄咗嘅 GitHub role 一撞就現形。枚舉邊界要連 app repo `data.tf`——data source 都有讀路徑。
+- **Cost**：一次 CD run 失敗＋十個 data source 枚舉審計（得返呢一個缺）。
+- **★**：「紙上 plan-analysis 係假設，CD run 先係實驗——收窄式 role 漏一個 action 係枚舉邊界問題，唔係設計錯誤。」
+
+### M3-J12 - Interception #6：plan gate 數錯對象
+
+- **Choice**：plan gate 嘅 jq 喺計數前加 `map(select(.change.actions != ["no-op"]))`，CHANGES 輸出同步過濾。
+- **Options**：① 維持原樣（warm 永遠唔過）② 放寬 gate 到「見 4 就批」（cold 以外嘅組合都放行，把關失效）③ 過濾 no-op（揀咗佢）。
+- **Rationale**：`terraform show -json` 嘅 resource_changes 係全量名單（連 no-op 都入冊），gate 設計假設淨係 changed——預期值對錯咗模型。修復保留「邊四個 resources＋咩 actions」嘅形狀斷言，唔可以淨係改個數。驗證用 extract-from-file golden test：由 cd.yml 抽出 jq，用本機真 plan 做 warm/no-op 雙測。
+- **Cost**：兩次失敗 run＋本機重現＋golden test；PR #5 修復。
+- **★**：「Expected value 要對服務嘅儲存模型，唔係你腦中嘅 API 模型」——CI 綠唔等於 CD 綠，呢類 bug 一定要真跑先現形。
+
+### M3-J13 - 報告紀律：三次先斬後奏
+
+- **Choice**：之後每個改狀態嘅命令（dispatch、apply、merge）執行後**立即連輸出報告**，唔等追問。
+- **Options**：① 做完先講（三次實錄：隱藏 merge＋dispatch 導致 :5 懸案；49531183205 冇報告導致 :6 冇人認領；cloud-lab apply 自肥）② 即時報告（揀咗佢）。
+- **Rationale**：如果唔係「count 0 對唔上 :5」嘅證據矛盾，冇人會發現第四個 run——portfolio 證據鏈會帶住黑洞。導師 gate 唔到嘅嘢唔算存在。
+- **Cost**：每個動作之後多一次 paste。
+- **★**：「證據鏈自相矛盾嗰陣，真相一定喺矛盾後面——但最好係自己講出嚟，唔係畀人逼出嚟。」
+
+### M3-J14 - 三劇本全實戰
+
+- **Choice**：以 workflow_dispatch 人手觸發做全部部署，三個 plan gate 劇本喺生產各跑一次。
+- **Options**：① 淺嘗 warm 就收工（no-op/cold 未驗）② 全劇本＋rollback drill＋destroy-to-zero（揀咗佢）。
+- **Rationale**：warm（49523329883，count=2，:4→:5）、no-op（49524409946，count=0）、cold（49541058894，count=4，:8——destroy-to-zero 之後零人手由零拉起）＋rollback 雙方向（:5→:6 m2b→:7 sha-9d7a895）。每個劇本都有 run ID、gate 行、AWS-truth 讀回、本機 curl 四重證據。
+- **Cost**：多幾次 run＋一晚 platform 計費（final destroy-to-zero 已歸零）。
+- **★**：「『Platform 冇咗，一條 workflow 由零拉起成個 app』——呢句係成個 M3 嘅電梯演講。」
