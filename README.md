@@ -21,7 +21,7 @@ An earlier rebuild implemented first and verified later, which left no objective
 | M1 | ✅ REST API (FastAPI) over the engine |
 | M2a| ✅ Docker（multi-stage、非 root）|
 | M2b| ✅ Terraform → AWS ECS Fargate（ADR-8，運行於 cloud-lab VPC；2026-12-10 驗收）|
-| M3| GitHub Actions CI/CD（OIDC → ECR → ECS）|
+| M3| ✅ GitHub Actions CI/CD（OIDC → ECR → ECS；三劇本 warm/no-op/cold 全實戰，tag `m3-complete`）|
 | M4 | React frontend (API-only, no embedded calculation) |
 
 Milestone details and acceptance criteria: `docs/03-roadmap.md`.
@@ -42,3 +42,17 @@ The app runs on AWS Fargate (ap-east-1) behind an Application Load Balancer.
 terraform -chdir=infra/aws output -raw app_url                      # entry URL
 curl "$(terraform -chdir=infra/aws output -raw app_url)/healthz"    # expect {"status":"ok"}
 ```
+
+### CI/CD (M3)
+
+- **ci.yml** (on: PR)：pytest → `docker build --platform linux/amd64` → non-root gate →
+  Trivy (HIGH/CRITICAL, fixable only) ∥ tfsec + fmt/validate。
+- **cd.yml** (on: `workflow_dispatch`, GitHub `environment: dev`)：GitHub OIDC → AWS
+  （aud + immutable repo-scoped sub）→ ECR build/push → **plan gate（只批 0/2/4 三劇本）** →
+  saved-plan apply → `services-stable` → TD-ARN match → TG health from AWS。
+- Images 用 immutable `sha-<12>` tag（由 main HEAD 生成）；`workflow_dispatch` 嘅
+  `image_tag` input 可顯式 rollback 去任何仲喺 ECR 嘅舊 tag（已實戰驗證）。
+- Destroy-to-zero 後 cold start 已驗證：platform 冇咗，一條 workflow 由零拉起 4 個
+  app resources（gate 批 4-create）。
+- Runner 唔 curl 公網 ALB（admin /32）；本機驗收：`curl $APP_URL/healthz` expect 200。
+- Identity 生命週期喺 companion `cloud-lab` repo（OIDC provider + deploy role）。
