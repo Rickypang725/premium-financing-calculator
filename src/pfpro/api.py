@@ -8,7 +8,15 @@ and serialises results with the compliance disclaimer attached.
 from fastapi import FastAPI
 from pydantic import BaseModel, Field, model_validator
 
-from .engine import ProjectionParams, Row, StressMatrix, project, stress_matrix
+from .engine import (
+    ProjectionParams,
+    ProjectionSummary,
+    Row,
+    StressMatrix,
+    project,
+    projection_summary,
+    stress_matrix,
+)
 
 DISCLAIMER = (
     "Illustrative figures. Returns exclude bank fees and retained-asset "
@@ -66,6 +74,10 @@ def _row_dict(r: Row) -> dict:
             "cashflows": r.cashflows}
 
 
+def _summary_dict(s: ProjectionSummary) -> dict:
+    return {"outlay": s.outlay, "loan": s.loan, "leverage": s.leverage}
+
+
 def _matrix_dict(m: StressMatrix) -> dict:
     return {"rate_columns": m.rate_columns, "achievement_rows": m.achievement_rows,
             "rows": [[{"rate": c.rate, "achievement": c.achievement, "irr": c.irr}
@@ -98,8 +110,11 @@ def healthz() -> dict:
 
 @app.post("/projection")
 def projection(req: ProjectionRequest) -> dict:
-    rows = project(_to_params(req), _table(req))
-    return {"disclaimer": DISCLAIMER, "projection": [_row_dict(r) for r in rows]}
+    params = _to_params(req)
+    rows = project(params, _table(req))
+    summary = projection_summary(params)
+    return {"disclaimer": DISCLAIMER, "summary": _summary_dict(summary),
+            "projection": [_row_dict(r) for r in rows]}
 
 
 @app.post("/stress")
