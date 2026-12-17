@@ -1,0 +1,16 @@
+name: pfpro-m4
+
+services:
+  backend:
+    build: ..
+    image: pfpro-backend:m4
+    expose:
+      - "8080"
+
+  frontend:
+    build: .
+    image: pfpro-web:m4
+    ports:
+      - "8081:8080"
+    depends_on:
+      - backend
