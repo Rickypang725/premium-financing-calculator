@@ -286,3 +286,39 @@
 - **Rationale**：warm（49523329883，count=2，:4→:5）、no-op（49524409946，count=0）、cold（49541058894，count=4，:8——destroy-to-zero 之後零人手由零拉起）＋rollback 雙方向（:5→:6 m2b→:7 sha-9d7a895）。每個劇本都有 run ID、gate 行、AWS-truth 讀回、本機 curl 四重證據。
 - **Cost**：多幾次 run＋一晚 platform 計費（final destroy-to-zero 已歸零）。
 - **★**：「『Platform 冇咗，一條 workflow 由零拉起成個 app』——呢句係成個 M3 嘅電梯演講。」
+
+# 2026-12-23 · M4 收官批次
+
+&gt; 本批次四條：agent 交付判斷（M4-J1）、guard 升級（M4-J2）、compose race 修復（M4-J3）、spec 衝突上報裁定（M4-J4）。M4 係第一個「人類擁有合約、agent 擁有實作」嘅 milestone。
+
+## M4-J1 — 將 frontend 建造交俾 Agent，人類擁有合約同驗證
+
+- **Choice**：M4 React frontend 交俾 Kimi Code 喺 contract 下建造；Ricky 擁有合約 + 驗證，唔逐行理解代碼
+- **Options**：(a) 自己寫逐行理解——時間成本最高，同目標職位 Cloud Infra 唔對焦；(b) 唔做 frontend——demo 說服力弱；(c) Agent 建造 + 人手驗證 ✓
+- **Rationale**：目標職位係 Cloud Infra；frontend 嘅價值係 demo 承載層，唔係深度技能證據。合約先於實作——golden vectors 喺 2026-11-09 已凍結，係客觀錨
+- **Cost**：要誠實定位——面試唔可以講成「我 build 咗個 frontend」，係「I specified and verified an agent-built frontend」
+- **★**：高——展示 judgment：知道邊啲自己寫、邊啲交出去、點樣保持控制
+
+## M4-J2 — Guard 升級：由禁欄位名改為禁計算原語
+
+- **Choice**：grep guard 由 `irr|bisect|npv`（欄位名）改為 `Math\.|\*\*|\.reduce\(`（計算原語）
+- **Options**：(a) 保留原 guard——逼 agent 用動態 key 繞過 = obfuscation；(b) 完全唔設 guard——失咗架構紅線；(c) 升級 guard ✓
+- **Rationale**：原 guard 出現反效果——代碼要 obfuscate 自己先過到，guard 本身變咗負債。禁原語先真正守住「計算喺 engine，唔喺 frontend」
+- **Cost**：guard 要諗，唔係隨手寫——每次設 guard 都要問「有冇正當用途會誤中」
+- **★**：中高——展示 contract design 嘅成熟度
+
+## M4-J3 — Compose race：depends_on 需要 condition: service_healthy
+
+- **Choice**：`depends_on` 加 `condition: service_healthy`，確保 backend healthy 先起 frontend
+- **Options**：(a) 保持原樣——依賴 timing，時好時壞；(b) 加 sleep hack——治標；(c) 正確 condition ✓
+- **Rationale**：`depends_on` 無 condition 只排 startup 順序，唔保證 readiness——acceptance curl 502 係直接證據。Agent 報告 green ≠ verified green：同一條 curl，agent timing 過、Ricky 本機 fail
+- **Cost**：無——一行 YAML
+- **★**：高——depends_on ordering vs readiness 係經典 follow-up 題
+
+## M4-J4 — Agent 上報 spec 衝突，合約擴展由人類裁定
+
+- **Choice**：Agent 發現 spec 缺口（frontend 需要 outlay/loan/leverage summary），上報後由 Ricky 裁定擴展 engine contract（加 `projection_summary()`），唔准改 tests
+- **Options**：(a) agent 自行發揮——灰色地帶失控；(b) agent 改 tests 配合——違反合約先於實作；(c) 上報 + 人類裁定合約擴展 ✓
+- **Rationale**：tests 係 contract，spec 缺口唔係 agent 修改 contract 嘅理由。擴展後即刻用 2026-11-09 凍結 vectors 全精度驗證（outlay_usd −23961.783439490446 命中）
+- **Cost**：需要一次來回溝通，agent 停低等裁定
+- **★**：高——spec-first 嘅 live 實例：agent 遇到灰色地帶時嘅正確處理
