@@ -22,7 +22,7 @@ An earlier rebuild implemented first and verified later, which left no objective
 | M2a| ✅ Docker（multi-stage、非 root）|
 | M2b| ✅ Terraform → AWS ECS Fargate（ADR-8，運行於 cloud-lab VPC；2026-12-10 驗收）|
 | M3| ✅ GitHub Actions CI/CD（OIDC → ECR → ECS；三劇本 warm/no-op/cold 全實戰，tag `m3-complete`）|
-| M4 | React frontend (API-only, no embedded calculation) |
+| M4 | ✅ React frontend（API-only，agent 喺 contract 下建造；golden-vector 驗證顯示）|
 
 Milestone details and acceptance criteria: `docs/03-roadmap.md`.
 
