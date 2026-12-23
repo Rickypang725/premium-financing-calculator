@@ -37,11 +37,21 @@ def test_projection_matches_golden_kpis():
     body = r.json()
     rows = {row["year"]: row for row in body["projection"]}
     assert len(body["projection"]) == len(VECTORS["benefit_table"])
-    # KPIs derived from the projection rows (contract: API cannot change answers)
+    summary = body["summary"]
+    assert summary["outlay"] == pytest.approx(EXP["outlay_usd"], abs=1e-6)
+    assert summary["loan"] == pytest.approx(EXP["loan_usd"], abs=1e-6)
+    assert summary["leverage"] == pytest.approx(EXP["leverage"], abs=1e-6)
     y7 = rows[7]
     assert y7["surrender"] == pytest.approx(EXP["year7"]["surrender"], abs=1e-6)
     assert y7["net"] == pytest.approx(EXP["year7"]["net"], abs=1e-6)
     assert y7["irr"] == pytest.approx(EXP["year7"]["irr"], abs=1e-6)
+
+
+def test_projection_zero_outlay_has_null_leverage():
+    r = client.post("/projection", json=_payload(discount_percent=100,
+                                                 surrender0_percent=0))
+    assert r.status_code == 200
+    assert r.json()["summary"] == {"outlay": 0, "loan": 0, "leverage": None}
 
 
 def test_every_response_carries_disclaimer():

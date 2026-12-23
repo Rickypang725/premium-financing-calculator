@@ -105,6 +105,21 @@ def test_loan_outlay_leverage():
     assert len(rows) == len(TABLE)
 
 
+def test_projection_summary_matches_golden_kpis():
+    summary = _engine_attr("projection_summary")(PARAMS)
+    assert summary.outlay == pytest.approx(EXP["outlay_usd"], abs=TOL)
+    assert summary.loan == pytest.approx(EXP["loan_usd"], abs=TOL)
+    assert summary.leverage == pytest.approx(EXP["leverage"], abs=TOL)
+
+
+def test_projection_summary_zero_outlay_has_null_leverage():
+    params = Params(**{**BASE, "discount_percent": 100, "surrender0_percent": 0})
+    summary = _engine_attr("projection_summary")(params)
+    assert summary.outlay == 0
+    assert summary.loan == 0
+    assert summary.leverage is None
+
+
 def test_projection_yearly_golden_rows():
     rows = {r.year: r for r in _project()}
     for year_key in ["year4", "year5", "year7", "year8", "year9", "year10", "year20"]:

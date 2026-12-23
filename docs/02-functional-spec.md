@@ -36,6 +36,26 @@
   IRR        = 使 NPV=0 的年化利率；現金流無正負號變化時為 null（顯示「—」）
 ```
 
+#### Projection summary（2026-12-17 契約修訂）
+
+`POST /projection` 新增頂層 `summary` 欄位，由引擎直接提供 M4 KPI 卡所需嘅 domain 輸出：
+
+```text
+{
+  "summary": {
+    "outlay": number,
+    "loan": number,
+    "leverage": number | null
+  }
+}
+```
+
+- `outlay`：首付 `h`（USD），保留現金流出嘅負號。
+- `loan`：貸款本金 `p`（USD）。
+- `leverage`：槓桿倍數 `A / |h|`；`h = 0` 時為 `null`。
+
+修訂原因：M4 KPI 卡需要 domain 級輸出，避免前端重複實作貸款、首付及槓桿公式。
+
 **IRR 求解器**：原版用 Newton-Raphson（初值依年數：1年−0.8、2年−0.6、其他 0；上限 100 次迭代；容差 1e-7；迭代越界或導數為 0 回傳 null）。重建版可用任何正確求解器（含 scipy.brentq），但**邊界行為必須一致**：無正負號變化 → null；結果收斂到同一數值（golden tests 的容忍度見測試檔）。
 
 ## 3. 利率雙軌定價（H/P）

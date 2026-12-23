@@ -107,6 +107,25 @@ def outlay_usd(p: ProjectionParams) -> float:
              - loan * p.bank_fx) / p.fwd_fx
 
 
+@dataclass
+class ProjectionSummary:
+    outlay: float
+    loan: float
+    leverage: Optional[float]
+
+
+def projection_summary(params: ProjectionParams) -> ProjectionSummary:
+    """Return domain KPIs for the M4 projection summary cards."""
+    # loan = total premium × first-day surrender% × LTV%.
+    loan = loan_usd(params)
+    # outlay h = -((A - discount) × fwdFx - loan × bankFx) / fwdFx;
+    # negative h denotes cash outflow.
+    outlay = outlay_usd(params)
+    # Business leverage = total policy premium A / |h|, not loan / |h|.
+    leverage = params.total_premium / abs(outlay) if outlay else None
+    return ProjectionSummary(outlay=outlay, loan=loan, leverage=leverage)
+
+
 def bracket_rate(brackets: list, year: int) -> float:
     """First bracket with end_year >= year, or the open segment (end_year = 0)."""
     for b in brackets:
